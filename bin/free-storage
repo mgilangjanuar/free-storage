@@ -2,12 +2,14 @@
 # Frees regenerable disk space on macOS and Linux: build outputs, package and app caches, logs, stale git worktrees.
 set -uo pipefail
 
-VERSION="0.8.1"
+VERSION="0.9.0"
 ROOT="${FREE_STORAGE_ROOT:-$HOME}"
 STALE_DAYS="${STALE_DAYS:-30}"
 LOG_DAYS="${LOG_DAYS:-7}"
 WORKTREE_DAYS="${WORKTREE_DAYS:-7}"
+TEMP_DAYS="${TEMP_DAYS:-3}"
 DRY=0 NODE_MODULES=0 DOCKER=0 DOCKER_NAMED=0 HF=0 FORCE_UV=0 APP_CACHES=0 LOGS=0 XCODE=0 SNAP=0 TRASH=0
+SYSTEM_DATA=0 SNAPSHOTS=0
 ESTIMATE_KB=0
 ASKED=" "
 
@@ -26,7 +28,7 @@ Usage: free-storage [options]
 
   --mode MODE      low (default), balanced or aggressive
                      low         project build outputs, clean idle git worktrees, package-manager caches
-                     balanced    low + --app-caches --logs --docker, and --xcode (macOS) or --snap (Linux)
+                     balanced    low + --app-caches --system-data --logs --docker, and --xcode (macOS) or --snap (Linux)
                      aggressive  every option below (same as --all)
   --root DIR       Directory to scan for projects (default: \$HOME)
                    Git worktrees are kept when in use, or changed in the last \$WORKTREE_DAYS days (default 7)
@@ -36,9 +38,16 @@ Usage: free-storage [options]
 
   --app-caches     App and browser caches (skips running apps). macOS: ~/Library, never Apple's own.
                    Linux: ~/.cache, Chromium/Electron caches in ~/.config, snap and Flatpak app caches
-  --logs           Logs and crash reports older than \$LOG_DAYS days (default 7). macOS: ~/Library/Logs.
+  --system-data    Regenerable "System Data": third-party caches in the per-user /var/folders cache, temp files
+                   older than \$TEMP_DAYS days (default 3), downloaded app updates, iOS/iPadOS update files,
+                   leftover JetBrains and Android Studio folders of replaced versions, VS Code extension
+                   downloads. Linux: also old systemd core dumps (needs root)
+  --logs           Logs and crash reports older than \$LOG_DAYS days (default 7). macOS: ~/Library/Logs, and
+                   with root /Library/Logs/DiagnosticReports and rotated /var/log files.
                    Linux: systemd journal, rotated files in /var/log, /var/crash (needs root)
-  --xcode          macOS: Xcode DerivedData, device support files, simulator caches, unavailable simulators
+  --xcode          macOS: Xcode DerivedData, device support files, device logs, simulator caches,
+                   unavailable simulators, unusable simulator runtimes
+  --snapshots      macOS: Time Machine local snapshots (backups on your Time Machine disk are kept)
   --snap           Linux: disabled snap revisions kept for rollback (needs root)
   --docker         Unused Docker images, build cache and anonymous volumes (named volumes kept)
   --docker-named-volumes
@@ -53,16 +62,16 @@ Usage: free-storage [options]
   -v, --version    Print the version
   -h, --help       Show this help
 
-On Linux, steps that need root (apt cache, logs, snap) run when you are root or sudo needs no password
-(run 'sudo -v' first); otherwise they are skipped. Run as your own user, not with sudo.
+Steps that need root (system logs; on Linux also apt cache, snap, core dumps) run when you are root or sudo
+needs no password (run 'sudo -v' first); otherwise they are skipped. Run as your own user, not with sudo.
 EOF
 }
 
 set_mode() {
   case "$1" in
     low) ;;
-    balanced) APP_CACHES=1 LOGS=1 XCODE=1 SNAP=1 DOCKER=1 ;;
-    aggressive|aggresive) set_mode balanced; DOCKER_NAMED=1 NODE_MODULES=1 HF=1 TRASH=1 FORCE_UV=1 ;;
+    balanced) APP_CACHES=1 SYSTEM_DATA=1 LOGS=1 XCODE=1 SNAP=1 DOCKER=1 ;;
+    aggressive|aggresive) set_mode balanced; DOCKER_NAMED=1 NODE_MODULES=1 HF=1 TRASH=1 FORCE_UV=1 SNAPSHOTS=1 ;;
     *) echo "unknown mode: $1 (use low, balanced or aggressive)" >&2; exit 2 ;;
   esac
 }
@@ -75,8 +84,10 @@ while [ $# -gt 0 ]; do
     --root=*) ROOT="${1#--root=}" ;;
     --dry-run) DRY=1 ;;
     --app-caches) APP_CACHES=1 ;;
+    --system-data) SYSTEM_DATA=1 ;;
     --logs) LOGS=1 ;;
     --xcode) XCODE=1 ASKED="$ASKED--xcode " ;;
+    --snapshots) SNAPSHOTS=1 ASKED="$ASKED--snapshots " ;;
     --snap) SNAP=1 ASKED="$ASKED--snap " ;;
     --docker) DOCKER=1 ;;
     --docker-named-volumes) DOCKER=1 DOCKER_NAMED=1 ;;
@@ -95,17 +106,18 @@ done
 [ -d "$ROOT" ] || { echo "not a directory: $ROOT" >&2; exit 2; }
 ROOT=$(cd "$ROOT" && pwd -P)
 [ "$ROOT" != "/" ] || { echo "refusing to scan /; pass --root with a narrower directory" >&2; exit 2; }
-for v in STALE_DAYS LOG_DAYS WORKTREE_DAYS; do
+for v in STALE_DAYS LOG_DAYS WORKTREE_DAYS TEMP_DAYS; do
   case "${!v}" in ''|*[!0-9]*) echo "$v must be a whole number" >&2; exit 2 ;; esac
 done
-case "$OS$ASKED" in
-  linux*--xcode*) echo "--xcode is macOS only, ignored" >&2 ;;
-  macos*--snap*) echo "--snap is Linux only, ignored" >&2 ;;
-esac
+case "$OS$ASKED" in linux*--xcode*) echo "--xcode is macOS only, ignored" >&2 ;; esac
+case "$OS$ASKED" in linux*--snapshots*) echo "--snapshots is macOS only, ignored" >&2 ;; esac
+case "$OS$ASKED" in macos*--snap\ *) echo "--snap is Linux only, ignored" >&2 ;; esac
 
 LIB="$HOME/Library"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+if [ "$OS" = macos ]; then APPDATA="$LIB/Application Support"; else APPDATA="$CONFIG"; fi
 if [ "$OS" = macos ]; then TRASH_DIR="$HOME/.Trash"; else TRASH_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/Trash"; fi
 HF_DIR="${HF_HOME:-$CACHE/huggingface}"
 
@@ -128,11 +140,9 @@ docker_up() { have docker && docker info >/dev/null 2>&1; }
 
 IS_ROOT=0 ROOT_OK=0
 [ "$(id -u)" = 0 ] && IS_ROOT=1
-if [ "$OS" = linux ]; then
-  { [ "$IS_ROOT" = 1 ] || { have sudo && sudo -n true 2>/dev/null; }; } && ROOT_OK=1
-  [ "$IS_ROOT" = 1 ] && [ -n "${SUDO_USER:-}" ] &&
-    echo "note: running under sudo cleans $HOME's caches, not $SUDO_USER's. Run 'sudo -v', then free-storage as $SUDO_USER." >&2
-fi
+{ [ "$IS_ROOT" = 1 ] || { have sudo && sudo -n true 2>/dev/null; }; } && ROOT_OK=1
+[ "$IS_ROOT" = 1 ] && [ -n "${SUDO_USER:-}" ] &&
+  echo "note: running under sudo cleans $HOME's caches, not $SUDO_USER's. Run 'sudo -v', then free-storage as $SUDO_USER." >&2
 as_root() { if [ "$IS_ROOT" = 1 ]; then "$@"; else sudo -n "$@"; fi; }
 run_root() { if [ "$IS_ROOT" = 1 ]; then run "$@"; else run sudo -n "$@"; fi; }
 need_root() { echo "  skipped $1: needs root. Run 'sudo -v' first, or run as root."; }
@@ -331,6 +341,82 @@ if [ "$APP_CACHES" = 1 ]; then
   [ -n "$skipped" ] && echo "  in use, left alone: $(printf '%s' "$skipped" | sort -u | paste -sd, - | sed 's/,/, /g')"
 fi
 
+# Folders named <Product><year>.<minor> under $1 (JetBrains, Android Studio): prints every version but the newest of each product.
+old_ide_dirs() {
+  [ -d "$1" ] || return 0
+  find "$1" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | awk -F/ '
+    { n = $NF; if (match(n, /[0-9][0-9][0-9][0-9]\.[0-9]+$/) && RSTART > 1) {
+        v = substr(n, RSTART); split(v, p, "."); printf "%s\t%d\t%d\t%s\n", substr(n, 1, RSTART - 1), p[1], p[2], $0 } }' |
+    sort -t "$(printf '\t')" -k1,1 -k2,2n -k3,3n |
+    awk -F'\t' '{ if (prev != "" && $1 == prod) print prev; prod = $1; prev = $4 }'
+}
+
+# Sums the size in kb of the files a find expression prints; pass the find arguments.
+find_kb() { find "$@" -exec du -k {} + 2>/dev/null | awk '{s += $1} END {print s + 0}'; }
+
+if [ "$SYSTEM_DATA" = 1 ]; then
+  step "System data (regenerable; skips running apps and files in use)"
+  skipped=""
+  if [ "$OS" = macos ]; then
+    # Per-user cache folder in /var/folders: GPU/Metal shader caches of third-party apps, clang module cache.
+    # Apple's own daemons (com.apple.* or plain names) are left alone.
+    ucache=$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null); ucache=${ucache%/}
+    if [ -n "$ucache" ] && [ -d "$ucache" ]; then
+      for d in "$ucache"/*; do
+        [ -d "$d" ] && [ -O "$d" ] || continue
+        n=$(basename "$d")
+        case "$n" in com.apple.*|*'$'*) continue ;; clang|*.*.*) ;; *) continue ;; esac
+        clean_cache "$n" "$d"
+      done
+    fi
+    # Per-user temp folder: files untouched for $TEMP_DAYS days, as macOS itself does at boot.
+    utemp=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null); utemp=${utemp%/}
+    if [ -n "$utemp" ] && [ -d "$utemp" ]; then
+      old_tmp=("$utemp" -xdev -mindepth 1 -type f -user "$(id -u)" -mtime +"$TEMP_DAYS" -atime +"$TEMP_DAYS")
+      kb=$(find_kb "${old_tmp[@]}")
+      tally "$kb" "temp files older than $TEMP_DAYS days in $utemp"
+      if [ "$DRY" = 0 ]; then
+        find "${old_tmp[@]}" -delete 2>/dev/null
+        find "$utemp" -xdev -mindepth 1 -type d -empty -user "$(id -u)" -mtime +"$TEMP_DAYS" -delete 2>/dev/null
+      fi
+    fi
+    # iPhone/iPad/iPod firmware downloaded by Finder or iTunes, re-downloaded on the next update or restore.
+    while IFS= read -r f; do remove_dir "$f"; done < <(find "$LIB/iTunes" -maxdepth 2 -path '*Software Updates/*.ipsw' 2>/dev/null)
+    upd_base="$LIB/Application Support/Caches"
+    ide_bases=("$APPDATA/JetBrains" "$LIB/Caches/JetBrains" "$LIB/Logs/JetBrains" "$APPDATA/Google" "$LIB/Caches/Google" "$LIB/Logs/Google")
+  else
+    upd_base="$CACHE"
+    ide_bases=("$CONFIG/JetBrains" "$CACHE/JetBrains" "$DATA/JetBrains" "$CONFIG/Google" "$CACHE/Google" "$DATA/Google")
+  fi
+  # Installers that Electron apps (Cursor, Notion, Slack...) downloaded for their own updates.
+  for d in "$upd_base"/*-updater; do
+    [ -d "$d" ] || continue
+    n=$(basename "$d"); clean_cache "${n%-updater}" "$d"
+  done
+  # Extension packages VS Code and its forks (Cursor, Windsurf, VSCodium...) keep after installing; re-downloaded when needed.
+  for d in "$APPDATA"/*/CachedExtensionVSIXs; do
+    [ -d "$d" ] || continue
+    n=${d#"$APPDATA/"}; clean_cache "${n%%/*}" "$d"
+  done
+  # Settings, caches and logs of IDE versions a newer version replaced, unused for $STALE_DAYS days.
+  for base in "${ide_bases[@]}"; do
+    while IFS= read -r d; do
+      [ -n "$(find "$d" -mtime -"$STALE_DAYS" -print 2>/dev/null | head -1)" ] && continue
+      remove_dir "$d"
+    done < <(old_ide_dirs "$base")
+  done
+  if [ "$OS" = linux ] && [ -d /var/lib/systemd/coredump ]; then
+    if [ "$ROOT_OK" = 1 ]; then
+      kb=$(as_root find /var/lib/systemd/coredump -type f -mtime +"$LOG_DAYS" -exec du -k {} + 2>/dev/null | awk '{s += $1} END {print s + 0}')
+      tally "$kb" "core dumps older than $LOG_DAYS days in /var/lib/systemd/coredump"
+      [ "$DRY" = 1 ] || as_root find /var/lib/systemd/coredump -type f -mtime +"$LOG_DAYS" -delete 2>/dev/null
+    else
+      need_root "core dumps"
+    fi
+  fi
+  [ -n "$skipped" ] && echo "  in use, left alone: $(printf '%s' "$skipped" | sort -u | paste -sd, - | sed 's/,/, /g')"
+fi
+
 if [ "$LOGS" = 1 ]; then
   step "Logs and crash reports older than ${LOG_DAYS} days"
   if [ "$OS" = macos ]; then
@@ -338,6 +424,19 @@ if [ "$LOGS" = 1 ]; then
     ESTIMATE_KB=$((ESTIMATE_KB + kb))
     printf '  %8s  %s\n' "$(human "$kb")" "~/Library/Logs"
     [ "$DRY" = 1 ] || find "$LIB/Logs" -type f -mtime +"$LOG_DAYS" -delete 2>/dev/null
+    if [ "$ROOT_OK" = 1 ]; then
+      # System crash reports, and only rotated or compressed files in /var/log.
+      sys_logs() {
+        as_root find /Library/Logs/DiagnosticReports /private/var/log -type f -mtime +"$LOG_DAYS" \( -path '/Library/Logs/*' \
+          -o -name '*.gz' -o -name '*.bz2' -o -name '*.xz' -o -name '*.[0-9]' -o -name '*.old' \) "$@" 2>/dev/null
+      }
+      kb=$(sys_logs -exec du -k {} + | awk '{s += $1} END {print s + 0}')
+      ESTIMATE_KB=$((ESTIMATE_KB + kb))
+      printf '  %8s  %s\n' "$(human "$kb")" "/Library/Logs/DiagnosticReports, rotated logs in /var/log"
+      [ "$DRY" = 1 ] || sys_logs -delete
+    else
+      need_root "/Library/Logs/DiagnosticReports and /var/log"
+    fi
   elif [ "$ROOT_OK" = 0 ]; then
     need_root "system logs"
   else
@@ -358,10 +457,26 @@ fi
 
 if [ "$XCODE" = 1 ] && [ "$OS" = macos ]; then
   step "Xcode"
-  for d in "$LIB/Developer/Xcode/DerivedData" "$LIB/Developer/Xcode/"*" DeviceSupport" "$LIB/Developer/CoreSimulator/Caches"; do
+  for d in "$LIB/Developer/Xcode/DerivedData" "$LIB/Developer/Xcode/"*" DeviceSupport" "$LIB/Developer/Xcode/"*" Device Logs" \
+    "$LIB/Developer/CoreSimulator/Caches"; do
     [ -d "$d" ] && remove_dir "$d"
   done
-  xcrun --find simctl >/dev/null 2>&1 && run xcrun simctl delete unavailable
+  if xcrun --find simctl >/dev/null 2>&1; then
+    run xcrun simctl delete unavailable
+    # Simulator runtimes macOS marked unusable (e.g. left over from an older Xcode); kept in System Data otherwise.
+    case "$(xcrun simctl runtime 2>&1)" in *--unusable*) run xcrun simctl runtime delete --unusable ;; esac
+  fi
+fi
+
+if [ "$SNAPSHOTS" = 1 ] && [ "$OS" = macos ]; then
+  step "Time Machine local snapshots (backups on your Time Machine disk are kept)"
+  dates=$(tmutil listlocalsnapshotdates / 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}$')
+  if [ -z "$dates" ]; then
+    echo "  none"
+  else
+    echo "  $(printf '%s\n' "$dates" | grep -c .) snapshots, $(printf '%s\n' "$dates" | head -1) to $(printf '%s\n' "$dates" | tail -1) (size not reported by macOS)"
+    for dt in $dates; do run tmutil deletelocalsnapshots "$dt"; done
+  fi
 fi
 
 if [ "$SNAP" = 1 ] && [ "$OS" = linux ]; then
@@ -443,14 +558,29 @@ fi
 step "Not touched, review yourself"
 report() {
   local kb
-  [ -d "$2" ] || return
+  [ -e "$2" ] || return
   kb=$(du -sk "$2" 2>/dev/null | cut -f1)
   [ "${kb:-0}" -ge 102400 ] && printf '  %8s  %-18s %s\n' "$(human "$kb")" "$1" "$(pretty "$2")"
+  return 0
 }
 report "Downloads" "$HOME/Downloads"
 if [ "$OS" = macos ]; then
   report "iOS backups" "$LIB/Application Support/MobileSync/Backup"
   report "Xcode archives" "$LIB/Developer/Xcode/Archives"
+  report "Simulator data" "$LIB/Developer/CoreSimulator/Devices"
+  report "Docker Desktop" "$LIB/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+  for a in /Applications/Install\ macOS*.app; do report "macOS installer" "$a"; done
+  if xcrun --find simctl >/dev/null 2>&1; then
+    xcrun simctl runtime list 2>/dev/null | awk '/^Total Disk Images:/ && $4 > 0 {
+      printf "  %8s  %-18s %d installed (xcrun simctl runtime list)\n", substr($5, 2, length($5) - 3) " GB", "Simulator runtimes", $4 }'
+  fi
+  if [ "$SNAPSHOTS" = 0 ]; then
+    n=$(tmutil listlocalsnapshotdates / 2>/dev/null | grep -cE '^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}$')
+    [ "${n:-0}" -gt 0 ] && printf '  %8s  %-18s %s local snapshots, remove with --snapshots\n' "?" "Time Machine" "$n"
+  fi
+  # Shown for context: macOS manages these itself, and they count as System Data.
+  report "Swap, sleep image" "/private/var/vm"
+  report "Unified logs" "/private/var/db/diagnostics"
 fi
 [ "$TRASH" = 1 ] || report "Trash" "$TRASH_DIR"
 [ "$HF" = 1 ] || report "Hugging Face" "$HF_DIR"
