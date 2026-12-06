@@ -1,8 +1,8 @@
 class FreeStorage < Formula
   desc "Free regenerable disk space: build outputs, package and app caches, logs"
   homepage "https://github.com/mgilangjanuar/free-storage"
-  url "https://github.com/mgilangjanuar/free-storage/archive/refs/tags/v0.8.1.tar.gz"
-  sha256 "3158e206f2965377a264d1da9130e917db792a9bcf46be5109088afd431d50ca"
+  url "https://github.com/mgilangjanuar/free-storage/archive/refs/tags/v0.9.0.tar.gz"
+  sha256 "7c45561e3cbb976ee15b77900eeddb0acc3496328761182a49d5c1fde6fe1a5a"
   license "MIT"
 
   def install
