@@ -39,3 +39,24 @@ Description: free regenerable disk space
  caches, old logs, disabled snap revisions, unused Docker data and stale
  git worktrees. Everything it removes is rebuilt or re-downloaded when
  needed. Run with --dry-run to preview.
+
+Package: free-storage
+Architecture: all
+Version: 0.9.0
+Priority: optional
+Section: utils
+Maintainer: M Gilang Januar <mgilangjanuar@gmail.com>
+Installed-Size: 56
+Depends: procps, gawk | mawk
+Filename: pool/main/f/free-storage/free-storage_0.9.0_all.deb
+Size: 10900
+MD5sum: bffd693ab7949458829ab359aae2a17e
+SHA1: 38ae71dfa67566ab60cdbca06d02385f302296f4
+SHA256: 9e694b27202eac01fd20c50f5f24b7d90bcd6f3c28d01a0939a1c6c1386c2dbf
+SHA512: cd589a79a1cfd1ef8672b85b26995fa0fa934a3010b1c2bb6e080041d89ad27599da9c9c5a5e41ffa0833c710c2613549968513b5d6cfa518d89ca57d3b8789f
+Homepage: https://github.com/mgilangjanuar/free-storage
+Description: free regenerable disk space
+ Removes project build outputs, package-manager caches, app and browser
+ caches, old logs, disabled snap revisions, unused Docker data and stale
+ git worktrees. Everything it removes is rebuilt or re-downloaded when
+ needed. Run with --dry-run to preview.
