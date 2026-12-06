@@ -5,6 +5,10 @@ browser caches, the regenerable part of macOS "System Data", logs, Xcode leftove
 snapshots, old snap revisions and stale git worktrees. Everything it removes is
 rebuilt or re-downloaded when needed.
 
+[![free-storage on macOS: install, preview, clean. Click to watch the 75-second tutorial.](docs/media/free-storage-macos-preview.gif)](https://github.com/mgilangjanuar/free-storage/releases/download/v0.9.0/free-storage-macos.mp4)
+
+▶ [Watch the 75-second macOS tutorial](https://github.com/mgilangjanuar/free-storage/releases/download/v0.9.0/free-storage-macos.mp4): installing, previewing with `--dry-run`, cleaning, and the modes.
+
 Linux support covers Ubuntu (desktop and server, any architecture) and other Debian-based distributions;
 the apt and snap steps are skipped where those tools are missing. It needs only bash, coreutils, findutils
 and procps.
