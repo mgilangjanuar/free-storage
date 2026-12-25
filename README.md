@@ -98,9 +98,11 @@ yours, and it warns you when you do.
 
 ## Safety
 
+- Build outputs are left in place while their project is in use: a program other than a shell runs in the project or
+  from the build folder, or the build folder was written in the last 10 minutes. The run says which and why.
 - App caches are skipped while their app is running, or when the cache was written in the last 10 minutes.
   Quit an app to include its cache.
-- Apple system caches (`com.apple.*`) and Playwright's browser downloads are never removed.
+- Apple system caches (`com.apple.*`, and folders named after a macOS framework or its daemon) and Playwright's browser downloads are never removed.
 - Git worktrees with uncommitted changes are left in place.
 - Git worktrees in use are left in place: a process runs inside it, or a file or its git state (HEAD, index,
   reflog) changed in the last `WORKTREE_DAYS` days (default 7).

@@ -2,7 +2,7 @@
 # Frees regenerable disk space on macOS and Linux: build outputs, package and app caches, logs, stale git worktrees.
 set -uo pipefail
 
-VERSION="0.9.0"
+VERSION="0.9.1"
 ROOT="${FREE_STORAGE_ROOT:-$HOME}"
 STALE_DAYS="${STALE_DAYS:-30}"
 LOG_DAYS="${LOG_DAYS:-7}"
@@ -158,7 +158,13 @@ docker_volume_sizes() {
 norm() { tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9\n'; }
 
 run() {
-  if [ "$DRY" = 1 ]; then echo "  [dry-run] $*"; else (cd "$HOME" && "$@") >/dev/null 2>&1 || echo "  failed: $*"; fi
+  local err
+  if [ "$DRY" = 1 ]; then echo "  [dry-run] $*"; return; fi
+  err=$( (cd "$HOME" && "$@") 2>&1 >/dev/null) && return
+  echo "  failed: $*"
+  # The reason: the first error line and the one after it, or else the last two lines.
+  printf '%s\n' "$err" | awk 'NF { l[++n] = $0; if (!e && tolower($0) ~ /^([a-z]+ )?(error|err!|fatal)/) e = n }
+    END { if (!e) e = (n > 1) ? n - 1 : 1; for (i = e; i <= e + 1 && i <= n; i++) print "    " substr(l[i], 1, 300) }'
 }
 
 # Adds kb to the estimate and lists anything 10 MB or larger.
@@ -202,6 +208,18 @@ app_running() {
   return 1
 }
 
+# Apple's own folders in ~/Library/Caches do not all start with com.apple: some have the name of a macOS framework
+# (GeoServices, FamilyCircle) or of its daemon (familycircled).
+apple_cache() {
+  local p
+  case "$1" in com.apple.*) return 0 ;; esac
+  for p in "/System/Library/PrivateFrameworks/$1.framework" "/System/Library/Frameworks/$1.framework" \
+    "/System/Library/PrivateFrameworks/${1%d}.framework" "/usr/libexec/$1"; do
+    [ -e "$p" ] && return 0
+  done
+  return 1
+}
+
 skipped=""
 clean_cache() {
   if keep_cache "$1" "$2"; then skipped="$skipped$1"$'\n'; else remove_dir "$2"; fi
@@ -221,13 +239,37 @@ clean_chromium_caches() {
 
 before=$(free_kb)
 
-step "Build outputs under $ROOT"
+# Prints "cwd|exe <tab> command <tab> path" for every process: its folder (shells left out, so an open terminal does not
+# count) and the files it runs.
+build_users() {
+  { have lsof && lsof -w -d cwd,txt -Fcfn 2>/dev/null | awk '
+      /^p/ { c = "" } /^c/ { c = substr($0, 2) } /^f/ { f = substr($0, 2) }
+      /^n/ { print (f == "txt" ? "exe" : "cwd") "\t" c "\t" substr($0, 2) }'
+    for p in /proc/[0-9]*; do
+      c=$(cat "$p/comm" 2>/dev/null) || continue
+      printf 'cwd\t%s\t%s\n' "$c" "$(readlink "$p/cwd" 2>/dev/null)"
+      printf 'exe\t%s\t%s\n' "$c" "$(readlink "$p/exe" 2>/dev/null)"
+    done; } | awk -F'\t' '$1 == "exe" || $2 !~ /^(-?(ba|z|da|k|c|tc)?sh|fish|nu|login|sudo|su|sshd|tmux.*|screen)$/'
+}
+
+# Prints why build output $1 of project $2 is in use: a program runs in the project or from the folder, or files were just written.
+build_in_use() {
+  local who
+  who=$(D="$1/" P="$2/" awk -F'\t' '($1 == "exe" && index($3, ENVIRON["D"]) == 1) ||
+    ($1 == "cwd" && index($3 "/", ENVIRON["P"]) == 1) { print $2; exit }' <<<"$BUILD_USERS")
+  if [ -n "$who" ]; then echo "$who is running"; return 0; fi
+  in_use "$1" && echo "written in the last 10 minutes"
+}
+
+step "Build outputs under $ROOT (skips projects in use)"
+BUILD_USERS=$(build_users)
 while IFS= read -r d; do
   parent=$(dirname "$d")
   case "$(basename "$d")" in
     target) [ -f "$parent/Cargo.toml" ] || continue ;;
     .next|.turbo|playwright-report|test-results) [ -f "$parent/package.json" ] || continue ;;
   esac
+  if why=$(build_in_use "$d" "$parent"); then echo "  in use, left alone: $(pretty "$d") ($why)"; continue; fi
   remove_dir "$d"
 done < <(find "$ROOT" \( "${PRUNE[@]}" -o -name node_modules -o -name .git \) -prune -o -type d \
   \( -name target -o -name .next -o -name .turbo -o -name .pytest_cache -o -name .mypy_cache \
@@ -306,7 +348,8 @@ if [ "$APP_CACHES" = 1 ]; then
     for d in "$LIB/Caches"/*; do
       [ -d "$d" ] || continue
       n=$(basename "$d")
-      case "$n" in com.apple.*|CloudKit|ms-playwright|Homebrew) continue ;; esac
+      case "$n" in CloudKit|ms-playwright|Homebrew) continue ;; esac
+      apple_cache "$n" && continue
       clean_cache "$n" "$d"
     done
     clean_chromium_caches "$LIB/Application Support"
